@@ -134,6 +134,7 @@ def fetch_okx(symbol):
             break
         raw += page
         time.sleep(0.2)
+    raw = raw[:HISTORY]
     candles = sorted(({"t": int(k[0]), "o": float(k[1]), "h": float(k[2]), "l": float(k[3]),
                        "c": float(k[4]), "v": float(k[7])} for k in raw), key=lambda c: c["t"])
     params = {"instId": inst, "period": "1H"}
