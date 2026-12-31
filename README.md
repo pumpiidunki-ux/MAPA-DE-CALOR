@@ -29,7 +29,21 @@ npm run dev
 La principal es Binance Futures. Binance bloquea las ubicaciones restringidas
 (HTTP 451), incluidas las IP de EE. UU. que usan los runners de GitHub; en ese caso
 el script usa OKX y la cabecera de la web muestra la fuente. `HEATMAP_FALLBACK=0`
-lo desactiva. El precio en vivo del navegador viene siempre de Binance.
+lo desactiva. El precio en vivo depende de la fuente elegida.
+
+## Fuentes de precios
+
+El selector cambia solo las velas; el mapa sigue saliendo de los datos de futuros.
+
+| Fuente | Cómo llega | Mercado |
+|---|---|---|
+| Binance | navegador, WebSocket | futuros USDT |
+| OKX | navegador, cada 3 s | futuros USDT |
+| Coinbase | navegador, cada 5 s | contado USD |
+| Alpaca | navegador, cada 10 s | contado USD (poco volumen) |
+| KuCoin, Yahoo | workflow, cada 30 min (sin CORS) | contado |
+
+Ninguna necesita clave.
 
 ## Limitaciones
 

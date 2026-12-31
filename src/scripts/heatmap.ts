@@ -18,7 +18,7 @@ export function decode(raw: { priceMin: number; priceMax: number; bins: number; 
  */
 export class HeatmapLayer {
   private data?: Heatmap;
-  private lut = new Uint8ClampedArray(1024);
+  private lut: Uint8ClampedArray = new Uint8ClampedArray(1024);
   private history = document.createElement('canvas');
   private projection = document.createElement('canvas'); // última columna, hacia el futuro
   private low = Infinity; // extremos vistos en vivo después del JSON
@@ -154,7 +154,7 @@ export class HeatmapLayer {
     const room = to - from;
     if (room < 24) return;
     const step = (d.priceMax - d.priceMin) / d.bins;
-    const price = this.series.data().at(-1) as { close: number } | undefined;
+    const price = [...this.series.data()].reverse().find((p) => 'close' in p) as { close: number } | undefined;
     if (!price) return;
     // Deshace la compresión ^0.6 del JSON para que los picos destaquen.
     const values = Array.from({ length: d.bins }, (_, bin) =>

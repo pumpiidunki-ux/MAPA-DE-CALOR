@@ -1,10 +1,12 @@
 import { CandlestickSeries, createChart, HistogramSeries, type UTCTimestamp } from 'lightweight-charts';
 import { decode, HeatmapLayer } from './heatmap';
 import { gradient, isPalette, lookup } from './palettes';
+import { SOURCES, type Row } from './sources';
 
 type Candle = { time: UTCTimestamp; open: number; high: number; low: number; close: number; volume: number };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const sourceEl = $<HTMLSelectElement>('source');
 const symbolEl = $<HTMLSelectElement>('symbol');
 const thresholdEl = $<HTMLInputElement>('threshold');
 const paletteEl = $<HTMLSelectElement>('palette');
@@ -39,25 +41,34 @@ chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.9, bottom: 0 } 
 const bar = (c: Candle) => ({ time: c.time, value: c.volume, color: c.close >= c.open ? '#26a69a99' : '#ef535099' });
 const layer = new HeatmapLayer($<HTMLCanvasElement>('heat'), chart, series);
 
-let candles: Candle[] = [];
-let socket: WebSocket | undefined;
-let retry: number | undefined;
-let generation = 0; // descarta respuestas de un par que ya no está seleccionado
-let updatedAt: Date | undefined;
-let source = '';
+/** Una hora sin vela en la fuente queda como hueco para no desplazar el mapa. */
+type Point = Candle | { time: UTCTimestamp };
 
-function toCandle(t: number, o: number | string, h: number | string, l: number | string, c: number | string, v: number | string): Candle {
-  return { time: t as UTCTimestamp, open: +o, high: +h, low: +l, close: +c, volume: +v };
-}
+const HOUR = 3600;
+let candles: Point[] = [];
+let stop: (() => void) | undefined; // detiene el directo actual
+let generation = 0; // descarta respuestas de una selección anterior
+let updatedAt: Date | undefined;
+let mapSource = '';
+
+const toCandle = ([t, open, high, low, close, volume]: Row): Candle =>
+  ({ time: t as UTCTimestamp, open, high, low, close, volume });
+
+const isCandle = (p: Point): p is Candle => 'close' in p;
 
 function setSeries() {
   series.setData(candles);
-  volume.setData(candles.map(bar));
+  volume.setData(candles.map((p) => (isCandle(p) ? bar(p) : p)));
 }
 
 function push(candle: Candle) {
-  const last = candles.at(-1);
+  let last = candles.at(-1);
   if (last && candle.time < last.time) return;
+  while (last && candle.time - last.time > HOUR) {
+    last = { time: (last.time + HOUR) as UTCTimestamp };
+    candles.push(last);
+    series.update(last);
+  }
   if (last?.time === candle.time) candles[candles.length - 1] = candle;
   else candles.push(candle);
   series.update(candle);
@@ -65,54 +76,65 @@ function push(candle: Candle) {
   layer.sweep(candle.low, candle.high);
 }
 
-/** Rellena las horas transcurridas desde el JSON. Si Binance no responde, se ignora. */
-async function backfill(symbol: string, gen: number) {
-  const last = candles.at(-1);
-  const from = last ? `&startTime=${last.time * 1000}` : '';
-  try {
-    const res = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=1h&limit=300${from}`);
-    if (!res.ok || gen !== generation) return;
-    const rows: any[][] = await res.json();
-    if (gen !== generation || !rows.length) return;
-    const fresh = rows.map((k) => toCandle(k[0] / 1000, k[1], k[2], k[3], k[4], k[7]));
-    if (!candles.length) {
-      candles = fresh;
-      setSeries();
-      $('notice').classList.add('hidden');
-    } else fresh.forEach(push);
-  } catch {
-    /* sin conexión o región bloqueada: queda el JSON */
-  }
+function setLive(on: boolean, text: string) {
+  $('live').className = on ? 'text-green-500' : 'text-gray-500';
+  $('live').title = text;
 }
 
-function connect(symbol: string, gen: number) {
-  clearTimeout(retry);
-  if (socket) {
-    socket.onclose = null;
-    socket.close();
+/** Sustituye las velas del mapa por las de la fuente, sobre la misma rejilla horaria. */
+function merge(grid: Candle[], rows: Row[]): Point[] {
+  if (!grid.length) return rows.map(toCandle);
+  const byTime = new Map(rows.map((r) => [r[0], toCandle(r)]));
+  const times = grid.map((c) => c.time as number);
+  const end = Math.max(times.at(-1)!, rows.at(-1)![0]);
+  for (let t = times.at(-1)! + HOUR; t <= end; t += HOUR) times.push(t);
+  const merged: Point[] = times.map((t) => byTime.get(t) ?? { time: t as UTCTimestamp });
+  while (merged.length && !isCandle(merged.at(-1)!)) merged.pop();
+  return merged;
+}
+
+/** Mantiene viva la última vela: WebSocket si la fuente lo tiene, si no consultas periódicas. */
+function connect(id: string, symbol: string, gen: number) {
+  stop?.();
+  const source = SOURCES[id];
+  let timer: number | undefined;
+  const apply = (row: Row) => {
+    if (gen !== generation) return;
+    push(toCandle(row));
+    setLive(true, `${source.label} en vivo`);
+  };
+  if (source.stream) {
+    let close: () => void;
+    const open = () => {
+      close = source.stream!(symbol, apply, () => {
+        setLive(false, `${source.label} desconectado, reintentando`);
+        timer = window.setTimeout(open, 5000);
+      });
+    };
+    open();
+    stop = () => { clearTimeout(timer); close(); };
+  } else {
+    let active = true;
+    const tick = async () => {
+      try {
+        const rows = await source.load(symbol, 3);
+        if (active) rows.forEach(apply);
+      } catch {
+        if (active) setLive(false, `${source.label} no responde`);
+      }
+      if (active) timer = window.setTimeout(tick, source.poll);
+    };
+    timer = window.setTimeout(tick, source.poll);
+    if (source.poll! >= 60_000) setLive(false, `${source.label}: el workflow la actualiza cada 30 min`);
+    stop = () => { active = false; clearTimeout(timer); };
   }
-  // Desde abril de 2026 las velas de futuros se sirven bajo /market.
-  socket = new WebSocket(`wss://fstream.binance.com/market/ws/${symbol.toLowerCase()}@kline_1h`);
-  socket.onmessage = (event) => {
-    const k = JSON.parse(event.data).k;
-    if (!k || gen !== generation) return;
-    $('live').className = 'text-green-500';
-    push(toCandle(k.t / 1000, k.o, k.h, k.l, k.c, k.q));
-  };
-  socket.onclose = () => {
-    $('live').className = 'text-gray-500';
-    retry = window.setTimeout(async () => {
-      await backfill(symbol, gen);
-      if (gen === generation) connect(symbol, gen);
-    }, 5000);
-  };
 }
 
 function showAge() {
   if (!updatedAt) return;
   const minutes = (Date.now() - updatedAt.getTime()) / 60000;
   const el = $('updated');
-  el.textContent = `Mapa ${updatedAt.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })} · ${source}`;
+  el.textContent = `Mapa ${updatedAt.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' })} · ${mapSource}`;
   el.className = minutes > 90 ? 'text-amber-400' : 'text-gray-400';
   el.title = `Generado el ${updatedAt.toLocaleString('es')}`;
 }
@@ -126,7 +148,10 @@ function resetView() {
 async function load(keepView = false) {
   const gen = ++generation;
   const symbol = symbolEl.value;
+  const id = sourceEl.value;
   const range = keepView ? chart.timeScale().getVisibleLogicalRange() : null;
+  stop?.();
+  setLive(false, 'Conectando…');
   $('notice').classList.add('hidden');
   $('updated').textContent = 'Cargando…';
   if (!keepView) {
@@ -134,33 +159,53 @@ async function load(keepView = false) {
     setSeries();
     layer.setData(undefined);
   }
-  try {
-    const url = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}data/heatmap_${symbol}.json?t=${Date.now()}`;
-    const res = await fetch(url, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    if (gen !== generation) return;
-    candles = (json.candles as number[][]).map((c) => toCandle(c[0], c[1], c[2], c[3], c[4], c[5] ?? 0));
-    const price = candles.at(-1)!.close;
-    const precision = price >= 1000 ? 1 : price >= 10 ? 2 : 4;
-    series.applyOptions({ priceFormat: { type: 'price', precision, minMove: 1 / 10 ** precision } });
-    setSeries();
+  const url = `${import.meta.env.BASE_URL.replace(/\/?$/, '/')}data/heatmap_${symbol}.json?t=${Date.now()}`;
+  const [map, rows] = await Promise.allSettled([
+    fetch(url, { cache: 'no-store' }).then((res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }),
+    SOURCES[id].load(symbol, 300),
+  ]);
+  if (gen !== generation) return;
+
+  let grid: Candle[] = [];
+  const problems: string[] = [];
+  if (map.status === 'fulfilled') {
+    const json = map.value;
+    grid = (json.candles as number[][]).map((c) => toCandle([c[0], c[1], c[2], c[3], c[4], c[5] ?? 0]));
     layer.setData(decode(json.heatmap));
     updatedAt = new Date(json.updatedAt);
-    source = json.source;
+    mapSource = json.source;
     showAge();
-  } catch (error) {
-    if (gen !== generation) return;
+  } else {
     updatedAt = undefined;
+    layer.setData(undefined);
     $('updated').textContent = 'Sin mapa';
-    $('notice').textContent = `No se pudo cargar el mapa de ${symbol} (${(error as Error).message}). Ejecuta el workflow "Actualizar datos" y vuelve a pulsar ↻.`;
-    $('notice').classList.remove('hidden');
+    problems.push(`No se pudo cargar el mapa de ${symbol}. Ejecuta el workflow "Actualizar datos" y pulsa ↻.`);
   }
-  await backfill(symbol, gen);
-  if (gen !== generation) return;
+  const live = rows.status === 'fulfilled' && rows.value.length > 0;
+  if (live) candles = merge(grid, rows.value);
+  else {
+    candles = grid;
+    problems.push(`${SOURCES[id].label} no responde desde tu conexión; se muestran las velas del mapa.`);
+  }
+  $('notice').textContent = problems.join(' ');
+  $('notice').classList.toggle('hidden', !problems.length);
+
+  const price = candles.filter(isCandle).at(-1)?.close;
+  if (price) {
+    const precision = price >= 1000 ? 1 : price >= 10 ? 2 : 4;
+    series.applyOptions({ priceFormat: { type: 'price', precision, minMove: 1 / 10 ** precision } });
+  }
+  setSeries();
+  // Lo ocurrido desde la última hora del mapa también barre la proyección.
+  const since = grid.at(-1)?.time ?? 0;
+  candles.filter(isCandle).filter((c) => c.time >= since).forEach((c) => layer.sweep(c.low, c.high));
   if (range) chart.timeScale().setVisibleLogicalRange(range);
   else resetView();
-  connect(symbol, gen);
+  if (live) connect(id, symbol, gen);
+  else setLive(false, `${SOURCES[id].label} no responde`);
 }
 
 function applyStyle() {
@@ -172,13 +217,16 @@ function applyStyle() {
   layer.showProfile = profileEl.checked;
   layer.setColors(lookup(name, threshold));
   try {
-    localStorage.setItem('heatmap', JSON.stringify([symbolEl.value, thresholdEl.value, name, opacityEl.value, profileEl.checked]));
+    localStorage.setItem('heatmap', JSON.stringify([symbolEl.value, thresholdEl.value, name, opacityEl.value, profileEl.checked, sourceEl.value]));
   } catch { /* modo privado */ }
 }
 
 try {
   const saved = JSON.parse(localStorage.getItem('heatmap') ?? 'null');
-  if (saved) [symbolEl.value, thresholdEl.value, paletteEl.value, opacityEl.value, profileEl.checked] = saved;
+  if (saved) {
+    [symbolEl.value, thresholdEl.value, paletteEl.value, opacityEl.value, profileEl.checked] = saved;
+    if (saved[5] in SOURCES) sourceEl.value = saved[5];
+  }
 } catch { /* preferencias corruptas */ }
 
 chart.subscribeCrosshairMove(({ point, logical }) => {
@@ -188,10 +236,18 @@ chart.subscribeCrosshairMove(({ point, logical }) => {
   $('readout').textContent = `${price.toLocaleString('es', { maximumFractionDigits: 2 })} · intensidad ${intensity.toFixed(2)}`;
 });
 
-symbolEl.addEventListener('change', () => { applyStyle(); load(); });
+[symbolEl, sourceEl].forEach((el) => el.addEventListener('change', () => { applyStyle(); load(); }));
 [thresholdEl, paletteEl, opacityEl, profileEl].forEach((el) => el.addEventListener('input', applyStyle));
 $('reload').addEventListener('click', () => load(true));
 setInterval(showAge, 60_000);
+// Tras una ausencia larga faltan velas intermedias: se vuelve a cargar todo.
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (hiddenAt && Date.now() - hiddenAt > 3_600_000) load(true);
+});
 
 applyStyle();
 load();
+// Al girar el móvil o estrechar la ventana se reajusta el número de velas visibles.
+matchMedia('(max-width: 639px)').addEventListener('change', resetView);

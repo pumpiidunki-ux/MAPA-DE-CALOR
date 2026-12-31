@@ -9,6 +9,14 @@ import Layout from '../layouts/Layout.astro';
         <option>ETHUSDT</option>
         <option>SOLUSDT</option>
       </select>
+      <select id="source" aria-label="Fuente de precios">
+        <option value="okx">OKX</option>
+        <option value="binance">Binance</option>
+        <option value="coinbase">Coinbase</option>
+        <option value="alpaca">Alpaca</option>
+        <option value="kucoin">KuCoin (diferido)</option>
+        <option value="yahoo">Yahoo (diferido)</option>
+      </select>
       <label class="flex items-center gap-1.5">
         Umbral
         <input id="threshold" type="range" min="0" max="90" value="0" />

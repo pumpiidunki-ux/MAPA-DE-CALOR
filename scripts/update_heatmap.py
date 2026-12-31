@@ -37,11 +37,11 @@ class Blocked(Exception):
     """El exchange rechaza esta ubicación: reintentar no sirve."""
 
 
-def get_json(url, params, retries=4):
+def get_json(url, params, retries=4, headers=None):
     delay = 2.0
     for attempt in range(1, retries + 1):
         try:
-            r = requests.get(url, params=params, timeout=20)
+            r = requests.get(url, params=params, headers=headers, timeout=20)
             if r.status_code in (403, 451):
                 raise Blocked(f"HTTP {r.status_code} en {url}")
             if r.status_code in (418, 429):
@@ -147,6 +147,50 @@ def fetch_okx(symbol):
     return candles, oi, ratio
 
 
+def kucoin_candles(symbol):
+    pair = f"{symbol.removesuffix('USDT')}-USDT"
+    body = get_json("https://api.kucoin.com/api/v1/market/candles", {"type": "1hour", "symbol": pair})
+    # [tiempo, apertura, cierre, máximo, mínimo, volumen, importe]
+    return sorted([int(k[0]), float(k[1]), float(k[3]), float(k[4]), float(k[2]), round(float(k[6]))]
+                  for k in body["data"])
+
+
+def yahoo_candles(symbol):
+    ticker = f"{symbol.removesuffix('USDT')}-USD"
+    body = get_json(f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}",
+                    {"interval": "1h", "range": "1mo"}, headers={"User-Agent": "Mozilla/5.0"})
+    result = body["chart"]["result"][0]
+    q = result["indicators"]["quote"][0]
+    rows = {}
+    for t, o, h, l, c, v in zip(result["timestamp"], q["open"], q["high"], q["low"], q["close"], q["volume"]):
+        if None not in (o, h, l, c):  # Yahoo deja huecos
+            hour = t - t % 3600
+            rows[hour] = [hour, o, h, l, c, v or 0]
+    return [rows[t] for t in sorted(rows)]
+
+
+# APIs sin CORS: el navegador no puede llamarlas, así que se guardan como archivo.
+FILE_SOURCES = {"kucoin": kucoin_candles, "yahoo": yahoo_candles}
+
+
+def write_json(path, payload):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, separators=(",", ":")))
+    tmp.replace(path)
+
+
+def save_candles(symbol):
+    for name, fetch in FILE_SOURCES.items():
+        try:
+            rows = fetch(symbol)[-CANDLES:]
+            if not rows:
+                raise RuntimeError("respuesta vacía")
+            write_json(OUT_DIR / f"candles_{name}_{symbol}.json", {
+                "updatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "candles": rows})
+        except Exception as e:  # noqa: BLE001  se conserva el archivo anterior
+            print(f"  aviso: {name} {symbol}: {e}", file=sys.stderr)
+
+
 def build_heatmap(candles, oi, ratio, bins=BINS):
     """Devuelve (priceMin, priceStep, columnas). Cada columna tiene `bins` bytes 0-255."""
     price_min = min(c["l"] for c in candles) * 0.88
@@ -231,9 +275,7 @@ def process(symbol):
         raise RuntimeError(f"muy pocas velas: {len(data[0])}")
     payload = make_payload(symbol, source, *data)
     path = OUT_DIR / f"heatmap_{symbol}.json"
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, separators=(",", ":")))
-    tmp.replace(path)
+    write_json(path, payload)
     print(f"{symbol}: {len(data[0])} velas de {source}, {path.stat().st_size // 1024} KB")
 
 
@@ -241,6 +283,7 @@ def main(symbols):
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     failed = []
     for symbol in symbols:
+        save_candles(symbol)
         try:
             process(symbol)
         except Exception as e:  # noqa: BLE001  un par caído no frena a los demás
