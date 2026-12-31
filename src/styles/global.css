@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+html, body { height: 100%; margin: 0; background: #0b0e11; color: #d1d4dc; overscroll-behavior: none; }
+select, button { background: #1e222d; border: 1px solid #2a2e39; border-radius: 6px; padding: 4px 8px; min-height: 32px; }
+input[type="range"] { accent-color: #f59e0b; width: 7rem; }
+#chart { touch-action: none; }

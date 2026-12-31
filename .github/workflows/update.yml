@@ -1,0 +1,43 @@
+name: Actualizar datos
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write # para lanzar el despliegue
+
+concurrency:
+  group: update-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python scripts/update_heatmap.py
+      - name: Commit y despliegue si hubo cambios
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git add public/data/*.json
+          if git diff --cached --quiet; then
+            echo "Sin cambios"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "data: actualizar mapa de calor"
+          git pull --rebase origin "$BRANCH"
+          git push origin "HEAD:$BRANCH"
+          # Un push hecho con GITHUB_TOKEN no dispara "on: push", así que se lanza aquí.
+          gh workflow run deploy.yml --ref "$BRANCH"

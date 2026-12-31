@@ -1,0 +1,59 @@
+---
+import Layout from '../layouts/Layout.astro';
+---
+<Layout>
+  <div class="flex h-dvh flex-col">
+    <header class="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-[#2a2e39] bg-[#131722] px-2 py-1.5 text-xs sm:text-sm">
+      <select id="symbol" aria-label="Par">
+        <option>BTCUSDT</option>
+        <option>ETHUSDT</option>
+        <option>SOLUSDT</option>
+      </select>
+      <label class="flex items-center gap-1.5">
+        Umbral
+        <input id="threshold" type="range" min="0" max="90" value="0" />
+        <output id="thresholdOut" class="w-8 tabular-nums"></output>
+      </label>
+      <select id="palette" aria-label="Paleta">
+        <option value="different">Clásica</option>
+        <option value="magma">Magma</option>
+        <option value="viridis">Viridis</option>
+        <option value="inferno">Inferno</option>
+      </select>
+      <label class="flex items-center gap-1.5">
+        Opacidad
+        <input id="opacity" type="range" min="10" max="100" value="85" />
+      </label>
+      <label class="flex items-center gap-1">
+        <input id="profile" type="checkbox" checked /> Perfil
+      </label>
+      <span class="ml-auto flex items-center gap-2">
+        <span id="live" class="text-gray-500" title="WebSocket en vivo">●</span>
+        <span id="updated" class="text-gray-400">Cargando…</span>
+        <button id="reload" type="button" aria-label="Recargar datos">↻</button>
+      </span>
+    </header>
+
+    <main class="relative min-h-0 flex-1">
+      <!-- El mapa va en un canvas propio bajo el gráfico (de fondo transparente). -->
+      <canvas id="heat" class="pointer-events-none absolute left-0 top-0"></canvas>
+      <div id="chart" class="absolute inset-0"></div>
+
+      <div class="pointer-events-none absolute left-2 top-2 z-20 space-y-1 rounded bg-[#0b0e11]/80 px-2 py-1 text-[11px] text-gray-300">
+        <div id="readout" class="min-h-4 tabular-nums"></div>
+        <div class="flex items-center gap-1.5">
+          <span>baja</span>
+          <span id="legend" class="h-2 w-24 rounded-sm"></span>
+          <span>alta liquidez estimada</span>
+        </div>
+      </div>
+      <p id="notice" class="absolute inset-x-4 top-1/3 z-20 mx-auto hidden max-w-md rounded-md border border-[#2a2e39] bg-[#131722] p-3 text-center text-sm"></p>
+      <p id="rotate" class="pointer-events-none absolute bottom-9 left-2 z-20 hidden rounded bg-[#0b0e11]/80 px-1 text-[11px] text-gray-400 max-sm:portrait:block">
+        Gira el móvil para ver más histórico
+      </p>
+    </main>
+  </div>
+  <script>
+    import '../scripts/app.ts';
+  </script>
+</Layout>
